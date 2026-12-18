@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#000">
+<title>Car Dashboard</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;background:#000;color:#fff;font-family:system-ui,sans-serif;overflow:hidden}
+#app{display:flex;height:100%}
+#side{width:34%;min-width:260px;background:#111;display:flex;flex-direction:column;padding:16px;gap:14px}
+#clock{font-size:28px;font-weight:600}
+#art{width:100%;aspect-ratio:1;max-height:38vh;object-fit:cover;border-radius:12px;background:#222}
+#title{font-size:20px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#artist{color:#aaa;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row{display:flex;justify-content:space-around;align-items:center}
+button{background:#222;color:#fff;border:0;border-radius:50%;width:64px;height:64px;font-size:26px}
+button.big{width:80px;height:80px;background:#1db954;font-size:32px}
+button:active{opacity:.6}
+#vol{width:100%;height:40px;accent-color:#1db954}
+#login{border-radius:12px;width:100%;height:56px;background:#1db954;font-size:18px}
+#status{font-size:12px;color:#888}
+#map{flex:1}
+#speed{position:absolute;right:16px;bottom:16px;z-index:999;background:#111c;padding:10px 16px;border-radius:12px;font-size:28px;font-weight:600}
+#recenter{position:absolute;right:16px;top:16px;z-index:999;border-radius:12px;width:56px;height:56px}
+@media (orientation:portrait){#app{flex-direction:column-reverse}#side{width:100%;min-width:0;height:auto}#art{display:none}}
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="side">
+    <div id="clock">--:--</div>
+    <img id="art" alt="">
+    <div><div id="title">Not playing</div><div id="artist"></div></div>
+    <div class="row">
+      <button id="prev">⏮</button><button id="play" class="big">▶</button><button id="next">⏭</button>
+    </div>
+    <div class="row"><span>🔈</span><input id="vol" type="range" min="0" max="100" step="5"><span>🔊</span></div>
+    <button id="login">Connect Spotify</button>
+    <div id="status"></div>
+  </div>
+  <div id="map" style="position:relative">
+    <button id="recenter">◎</button>
+    <div id="speed">0 km/h</div>
+  </div>
+</div>
+<script>
+// ===== SET THIS: your Spotify app Client ID (developer.spotify.com/dashboard) =====
+const CLIENT_ID = 'bab61cb2c893489ea4011f65e9ab2cc1';
+const REDIRECT = location.origin + location.pathname;
+const SCOPES = 'user-read-playback-state user-modify-playback-state user-read-currently-playing';
+const $ = id => document.getElementById(id);
+const status = t => $('status').textContent = t;
+
+// ---------- Clock ----------
+setInterval(()=>{$('clock').textContent=new Date().toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})},1000);
+
+// ---------- Map ----------
+const map = L.map('map',{zoomControl:false}).setView([20,78],5);
+L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',{maxZoom:19,attribution:'© OpenStreetMap © CARTO'}).addTo(map);
+let me=null, follow=true;
+map.on('dragstart',()=>follow=false);
+$('recenter').onclick=()=>{follow=true; if(me) map.setView(me.getLatLng(),17)};
+navigator.geolocation.watchPosition(p=>{
+  const ll=[p.coords.latitude,p.coords.longitude];
+  if(!me){me=L.circleMarker(ll,{radius:10,color:'#fff',weight:3,fillColor:'#4285f4',fillOpacity:1}).addTo(map);map.setView(ll,17)}
+  else me.setLatLng(ll);
+  if(follow) map.panTo(ll);
+  $('speed').textContent=Math.round((p.coords.speed||0)*3.6)+' km/h';
+},e=>status('Location: '+e.message),{enableHighAccuracy:true,maximumAge:1000});
+// keep screen on
+if('wakeLock' in navigator){const wl=()=>navigator.wakeLock.request('screen').catch(()=>{});wl();document.addEventListener('visibilitychange',()=>document.visibilityState==='visible'&&wl());}
+
+// ---------- Spotify auth (PKCE) ----------
+const b64 = b => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+async function login(){
+  const v=b64(crypto.getRandomValues(new Uint8Array(48)));
+  localStorage.v=v;
+  const c=b64(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(v)));
+  location.href='https://accounts.spotify.com/authorize?'+new URLSearchParams({client_id:CLIENT_ID,response_type:'code',redirect_uri:REDIRECT,scope:SCOPES,code_challenge_method:'S256',code_challenge:c});
+}
+async function token(body){
+  const r=await fetch('https://accounts.spotify.com/api/token',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({client_id:CLIENT_ID,...body})});
+  const j=await r.json(); if(!j.access_token) throw j;
+  localStorage.at=j.access_token; if(j.refresh_token) localStorage.rt=j.refresh_token;
+  localStorage.exp=Date.now()+(j.expires_in-60)*1000;
+}
+async function getToken(){
+  if(localStorage.at && Date.now()<+localStorage.exp) return localStorage.at;
+  if(localStorage.rt){await token({grant_type:'refresh_token',refresh_token:localStorage.rt});return localStorage.at}
+  return null;
+}
+async function api(path,method='GET',body){
+  const t=await getToken(); if(!t) return null;
+  const r=await fetch('https://api.spotify.com/v1/me/player'+path,{method,headers:{Authorization:'Bearer '+t,'Content-Type':'application/json'},body:body&&JSON.stringify(body)});
+  if(r.status===204||r.status===202) return {};
+  if(!r.ok){status('Spotify: '+r.status+(r.status===404?' – open Spotify on your main phone':''));return null}
+  return r.json().catch(()=>({}));
+}
+$('login').onclick=login;
+
+// ---------- Player ----------
+let playing=false, volTimer;
+async function refresh(){
+  const s=await api('');
+  if(!s||!s.item){ if(s) $('title').textContent='Nothing playing'; return }
+  playing=s.is_playing; $('play').textContent=playing?'⏸':'▶';
+  $('title').textContent=s.item.name;
+  $('artist').textContent=s.item.artists?.map(a=>a.name).join(', ')||'';
+  const img=s.item.album?.images?.[0]?.url; if(img&&$('art').src!==img) $('art').src=img;
+  if(s.device && document.activeElement!==$('vol')) $('vol').value=s.device.volume_percent??50;
+  status('Playing on: '+(s.device?.name||'?'));
+}
+$('play').onclick=async()=>{await api(playing?'/pause':'/play','PUT');setTimeout(refresh,400)};
+$('next').onclick=async()=>{await api('/next','POST');setTimeout(refresh,500)};
+$('prev').onclick=async()=>{await api('/previous','POST');setTimeout(refresh,500)};
+$('vol').oninput=e=>{clearTimeout(volTimer);volTimer=setTimeout(()=>api('/volume?volume_percent='+e.target.value,'PUT'),250)};
+
+(async()=>{
+  const code=new URLSearchParams(location.search).get('code');
+  if(code){try{await token({grant_type:'authorization_code',code,redirect_uri:REDIRECT,code_verifier:localStorage.v})}catch(e){status('Login failed')} history.replaceState(null,'',REDIRECT)}
+  if(await getToken()){ $('login').style.display='none'; refresh(); setInterval(refresh,3000) }
+  else if(CLIENT_ID.startsWith('PASTE')) status('Set CLIENT_ID in index.html first');
+})();
+</script>
+</body>
+</html>
